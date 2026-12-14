@@ -406,13 +406,24 @@ function parseNameLikeWithGuessit(value) {
   return fallback;
 }
 
+// A stream URL such as http://127.0.0.1:11470/<hash>/0 (Stremio, torrent
+// streamers) carries no name, and its digits parse as nonsense. The player's
+// title does name the video there, so trust the URL first only when it is a
+// local file or ends in a video file name.
+function urlNamesTheFile(url) {
+  var raw = String(url || "");
+  if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(raw) || /^file:\/\//i.test(raw)) return true;
+  return VIDEO_EXTENSION_RE.test(getPathFromUrl(raw));
+}
+
 function parseMediaFromSource(url, title) {
   var fromUrl = parseNameLikeWithGuessit(url || "");
   var fromTitle = parseNameLikeWithGuessit(title || "");
+  var ordered = urlNamesTheFile(url) ? [fromUrl, fromTitle] : [fromTitle, fromUrl];
 
-  if (fromUrl && fromUrl.kind !== "unknown") return fromUrl;
-  if (fromTitle && fromTitle.kind !== "unknown") return fromTitle;
-  return fromUrl || fromTitle || null;
+  if (ordered[0] && ordered[0].kind !== "unknown") return ordered[0];
+  if (ordered[1] && ordered[1].kind !== "unknown") return ordered[1];
+  return ordered[0] || ordered[1] || null;
 }
 
 module.exports = {

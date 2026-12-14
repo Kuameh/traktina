@@ -68,6 +68,7 @@ function createCorrectionState() {
     error: "",
     mediaLabel: "",
     mediaKey: "",
+    mediaInfo: null,
     results: []
   };
 }
@@ -355,6 +356,7 @@ function cloneCorrectionState(state) {
     error: String(source.error || ""),
     mediaLabel: String(source.mediaLabel || ""),
     mediaKey: String(source.mediaKey || ""),
+    mediaInfo: cloneMediaInfo(source.mediaInfo),
     results: Array.isArray(source.results)
       ? source.results.map(function(result) {
           return {
@@ -934,7 +936,8 @@ async function searchCorrectionFlow(query) {
   queueSidebarRefresh(false);
 
   try {
-    var results = await trakt.searchCorrectionCandidates(currentMedia.mediaInfo, resolvedQuery, 8);
+    var target = correctionTarget(resolvedQuery);
+    var results = await trakt.searchCorrectionCandidates(target.mediaInfo, target.searchQuery, 8);
     if (mediaKey !== currentMediaKey()) {
       return;
     }
@@ -943,9 +946,10 @@ async function searchCorrectionFlow(query) {
       active: true,
       busy: false,
       query: resolvedQuery,
-      error: results.length ? "" : "No Trakt matches found.",
+      error: results.length ? "" : noCorrectionMatchText(target),
       mediaLabel: correctionMediaLabel(),
       mediaKey: mediaKey,
+      mediaInfo: target.mediaInfo,
       results: results
     });
     log("Correction search returned " + results.length + " result(s) for " + correctionMediaLabel());
@@ -1014,6 +1018,7 @@ async function lookupCorrectionReference(reference) {
       error: result ? "" : "No Trakt match found for that ID or slug.",
       mediaLabel: correctionMediaLabel(),
       mediaKey: mediaKey,
+      mediaInfo: null,
       results: result ? [result] : []
     });
 
@@ -1049,7 +1054,7 @@ async function applyCorrectionChoice(traktId) {
     return;
   }
 
-  var mediaInfo = cloneMediaInfo(currentMedia.mediaInfo);
+  var mediaInfo = cloneMediaInfo(correctionState.mediaInfo || currentMedia.mediaInfo);
   var mediaKey = currentMediaKey();
   var chosenId = Number(traktId || 0);
   if (!chosenId) {
@@ -1073,6 +1078,7 @@ async function applyCorrectionChoice(traktId) {
     }
 
     if (currentMedia) {
+      currentMedia.mediaInfo = mediaInfo;
       currentMedia.traktTargetLabel = correctionResultLabel(chosenResult, mediaInfo);
       currentMedia.artwork = null;
       loadCurrentArtwork();
@@ -1260,9 +1266,40 @@ function currentMediaKey() {
 function defaultCorrectionQuery(mediaInfo) {
   if (!mediaInfo) return "";
   if (mediaInfo.type === "episode") {
-    return String(mediaInfo.showTitle || mediaInfo.title || "").trim();
+    return String(mediaInfo.showTitle || mediaInfo.title || "").trim() + " " + episodeCode(mediaInfo);
   }
   return String(mediaInfo.title || "").trim();
+}
+
+function episodeCode(mediaInfo) {
+  return "S" + String(mediaInfo.season).padStart(2, "0") + "E" + String(mediaInfo.episode).padStart(2, "0");
+}
+
+var TYPED_EPISODE_RE = /\bs\d{1,2}\s*e\d{1,3}\b|\b\d{1,2}x\d{1,3}\b|\bseason\s*\d+.*\bepisode\s*\d+/i;
+
+// A search like "Ghosts S06E03" names the episode as well as the show. Use
+// it, so a wrong guess from the file name can be corrected in full: the
+// show is searched by name and checked for that episode.
+function correctionTarget(query) {
+  var current = currentMedia.mediaInfo;
+  var parsed = TYPED_EPISODE_RE.test(query) ? parser.parseMediaFromSource(query, "") : null;
+  var typed = parsed && parsed.kind === "episode" ? mediaInfoFromParsed(parsed) : null;
+  if (!typed) {
+    return { mediaInfo: current, searchQuery: query };
+  }
+
+  var sameEpisode = current.type === "episode" &&
+    current.season === typed.season &&
+    current.episode === typed.episode &&
+    String(current.showTitle || "").toLowerCase() === String(typed.showTitle).toLowerCase();
+  return { mediaInfo: sameEpisode ? current : typed, searchQuery: typed.showTitle };
+}
+
+function noCorrectionMatchText(target) {
+  if (target.mediaInfo.type !== "episode") return "No Trakt matches found.";
+  return 'No show called "' + target.searchQuery + '" has ' + episodeCode(target.mediaInfo) +
+    '. Put the right season and episode in your search, like "' +
+    target.searchQuery + ' S01E02".';
 }
 
 function resetCorrectionState() {
@@ -1407,7 +1444,7 @@ function maybeStartHeldTracking(snapshot) {
 
 function identifyCurrentMedia() {
   var source = getCurrentSource();
-  appendDebugLog("[Traktina] Parser attempt source=" + (source.url || source.title || ""));
+  appendDebugLog("[Traktina] Parser attempt url=" + source.url + ' title="' + source.title + '"');
   var parsed = parser.parseMediaFromSource(source.url, source.title);
   logGuessitFailureOnce();
   currentMedia = parsed ? {
