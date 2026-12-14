@@ -1128,6 +1128,60 @@ async function run() {
     ]);
   });
 
+  await test("recent history is the last plays, kept on disk for when Trakt can't be reached", async function() {
+    const store = {};
+    store[TOKEN_PATH] = JSON.stringify(makeToken());
+    const online = loadFreshTrakt(store, function(request) {
+      if (request.url.pathname === "/users/me/history") {
+        return { statusCode: 200, body: [
+          { id: 7, type: "movie", watched_at: "2026-11-01T20:00:00.000Z",
+            movie: { title: "Inception", year: 2010, images: { poster: ["media.trakt.tv/movies/16662/medium/poster.webp"] } } }
+        ] };
+      }
+      throw new Error("Unhandled request: " + request.url.pathname);
+    }, []);
+    await online.trakt.getRecentHistory({ force: true });
+    const historyCall = online.calls.find(function(call) { return call.indexOf("/users/me/history") >= 0; });
+    assert(historyCall.indexOf("start_at") < 0, "history should not be limited to the last day");
+
+    // A new session with no connection still shows the saved list.
+    const offline = loadFreshTrakt(store, function() {
+      throw new Error("curl: (6) Could not resolve host");
+    }, []);
+    const saved = await offline.trakt.getRecentHistory({ force: true });
+    assert.strictEqual(saved.error, "");
+    assert.strictEqual(saved.saved, true);
+    assert.deepStrictEqual(saved.items.map(function(item) { return item.title; }), ["Inception"]);
+
+    // Signing out forgets it.
+    offline.trakt.clearToken();
+    store[TOKEN_PATH] = JSON.stringify(makeToken());
+    const afterSignOut = await loadFreshTrakt(store, function() {
+      throw new Error("curl: (6) Could not resolve host");
+    }, []).trakt.getRecentHistory({ force: true });
+    assert.deepStrictEqual(afterSignOut.items, []);
+    assert(afterSignOut.error);
+  });
+
+  await test("artwork is kept on disk, so it shows in a new session offline", async function() {
+    const store = {};
+    store[CACHE_PATH] = JSON.stringify({ movie: { "big fat liar|2002": 123 }, show: {} });
+    store[TOKEN_PATH] = JSON.stringify(makeToken());
+    const expected = { url: "https://media.trakt.tv/movies/123/medium/poster.webp", kind: "poster", heroUrl: "" };
+    const online = loadFreshTrakt(store, function(request) {
+      if (request.url.pathname === "/movies/123") {
+        return { statusCode: 200, body: { images: { poster: ["media.trakt.tv/movies/123/medium/poster.webp"] } } };
+      }
+      throw new Error("Unhandled request: " + request.url.pathname);
+    }, []);
+    assert.deepStrictEqual(await online.trakt.getArtwork({ type: "movie", title: "Big Fat Liar", year: 2002 }), expected);
+
+    const offline = loadFreshTrakt(store, function() {
+      throw new Error("curl: (6) Could not resolve host");
+    }, []);
+    assert.deepStrictEqual(await offline.trakt.getArtwork({ type: "movie", title: "Big Fat Liar", year: 2002 }), expected);
+  });
+
   console.log("trakt resolution tests passed");
 }
 

@@ -16,6 +16,7 @@ cp "$ROOT_DIR/parser.iina.js" "$BUILD_DIR/parser.iina.js"
 cp "$ROOT_DIR/trakt.js" "$BUILD_DIR/trakt.js"
 cp "$ROOT_DIR/trakt_keys.js" "$BUILD_DIR/trakt_keys.js"
 cp "$ROOT_DIR/update-check.js" "$BUILD_DIR/update-check.js"
+cp "$ROOT_DIR/image-cache.js" "$BUILD_DIR/image-cache.js"
 
 # Write the Trakt app keys into the built copy only; the repo never holds them.
 node "$ROOT_DIR/scripts/write-keys.js" "$BUILD_DIR/trakt_keys.js" "$KEYS_FILE"
