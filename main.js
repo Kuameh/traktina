@@ -5,6 +5,7 @@ var monitor = require("./monitor.js");
 var trakt = require("./trakt.js");
 var offlineQueue = require("./offline-queue.js");
 var updateCheck = require("./update-check.js");
+var imageCache = require("./image-cache.js");
 var PLUGIN_VERSION = "0.5.1";
 var DEBUG_LOG_PATH = "@data/debug.log";
 var MAX_DEBUG_LOG_CHARS = 200000;
@@ -83,6 +84,12 @@ trakt.configure({
   notify: function(message) {
     importantOsd(message);
   }
+});
+
+imageCache.configure({
+  file: file,
+  utils: utils,
+  log: function(message) { log(message); }
 });
 
 updateCheck.configure({
@@ -503,6 +510,11 @@ async function buildSidebarPayload(forceProfileRefresh) {
     });
   }
 
+  var playback = buildSidebarPlayback();
+  imageCache.remember((recentHistory.items || []).map(function(item) {
+    return item.posterUrl;
+  }).concat(playback.artwork ? [playback.artwork.url, playback.artwork.heroUrl] : []));
+
   var queueStatus = offlineQueue.getStatus();
   var offlineQueuePayload = {
     flushing: !!queueStatus.flushing,
@@ -547,7 +559,7 @@ async function buildSidebarPayload(forceProfileRefresh) {
       token: typeof trakt.getTokenInfo === "function" ? trakt.getTokenInfo() : null,
       user: viewerProfile
     },
-    playback: buildSidebarPlayback(),
+    playback: playback,
     scrobble: cloneScrobbleStatus(lastScrobbleStatus),
     correction: correction,
     history: recentHistory,
@@ -750,6 +762,17 @@ function bindSurfaceMessaging(surface) {
 
   surface.onMessage("set_preference", function(payload) {
     setPreferenceFromSurface(payload && payload.key, payload && payload.value);
+  });
+
+  // The sidebar couldn't load a picture from Trakt (usually offline).
+  surface.onMessage("image_fallback", function(payload) {
+    var url = payload && payload.url ? String(payload.url) : "";
+    if (!url) return;
+    imageCache.dataUri(url).then(function(data) {
+      surface.postMessage("image_data", { url: url, data: data });
+    }).catch(function(error) {
+      log("Reading saved picture failed: " + errStr(error));
+    });
   });
 
   surface.onMessage("copy_log_path", function() {

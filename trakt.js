@@ -7,6 +7,7 @@ var TOKEN_PATH = "/oauth/token";
 var USER_SETTINGS_PATH = "/users/settings";
 var TOKEN_FALLBACK_PATH = "@data/trakt-token.json";
 var CACHE_PATH = "@data/trakt-cache.json";
+var HISTORY_PATH = "@data/recent-history.json";
 var KEYCHAIN_SERVICE = "io.github.kuameh.iinatraktscrobbler";
 var KEYCHAIN_ACCOUNT = "trakt-oauth";
 var AUTH_COOLDOWN_MS = 30000;
@@ -16,7 +17,6 @@ var SEARCH_SCORE_THRESHOLD = 5;
 var WATCHED_PROGRESS_THRESHOLD = 80;
 var PROFILE_CACHE_TTL_MS = 5 * 60 * 1000;
 var HISTORY_CACHE_TTL_MS = 60 * 1000;
-var HISTORY_LOOKBACK_MS = 24 * 60 * 60 * 1000;
 var HISTORY_LIMIT = 12;
 var AUTH_REQUIRED_ERROR = "Trakt authorization required";
 
@@ -284,6 +284,7 @@ function clearToken() {
 	runtime.authUrl = "";
 	clearViewerProfileCache();
 	clearRecentHistoryCache();
+	writeJson(HISTORY_PATH, null);
 	writeTokenToKeychain("");
 	if (runtime.file) {
 		runtime.file.write(TOKEN_FALLBACK_PATH, "");
@@ -663,9 +664,6 @@ async function getRecentHistory(options) {
 	try {
 		response = await authedRequest("GET", "/users/me/history", {
 			query: {
-				start_at: new Date(
-					Date.now() - HISTORY_LOOKBACK_MS,
-				).toISOString(),
 				page: 1,
 				limit: settings.limit || HISTORY_LIMIT,
 				extended: "images",
@@ -679,11 +677,9 @@ async function getRecentHistory(options) {
 				error: "",
 			};
 		}
-		runtime.recentHistory = {
-			items: [],
-			fetchedAt: "",
-			error: String(error && error.message ? error.message : error),
-		};
+		runtime.recentHistory = savedHistoryOr(
+			String(error && error.message ? error.message : error),
+		);
 		runtime.recentHistoryFetchedAt = Date.now();
 		log(
 			"Recent Trakt history unavailable: " +
@@ -693,14 +689,11 @@ async function getRecentHistory(options) {
 	}
 
 	if (response.statusCode >= 400) {
-		runtime.recentHistory = {
-			items: [],
-			fetchedAt: "",
-			error:
-				response.body.error_description ||
+		runtime.recentHistory = savedHistoryOr(
+			response.body.error_description ||
 				response.body.error ||
 				"Failed to load Trakt history",
-		};
+		);
 		runtime.recentHistoryFetchedAt = Date.now();
 		log(
 			"Recent Trakt history unavailable: " +
@@ -719,7 +712,23 @@ async function getRecentHistory(options) {
 		error: "",
 	};
 	runtime.recentHistoryFetchedAt = Date.now();
+	writeJson(HISTORY_PATH, runtime.recentHistory);
 	return runtime.recentHistory;
+}
+
+// When Trakt can't be reached, the last list fetched is shown instead,
+// marked saved. With nothing saved, the error is passed on.
+function savedHistoryOr(error) {
+	var saved = readJson(HISTORY_PATH, null);
+	if (saved && Array.isArray(saved.items) && saved.items.length) {
+		return {
+			items: saved.items,
+			fetchedAt: String(saved.fetchedAt || ""),
+			error: "",
+			saved: true,
+		};
+	}
+	return { items: [], fetchedAt: "", error: error };
 }
 
 async function getViewerProfile(options) {
@@ -1039,6 +1048,7 @@ function loadSearchCache() {
 	}
 	if (!cache.movie) cache.movie = {};
 	if (!cache.show) cache.show = {};
+	if (!cache.artwork) cache.artwork = {};
 	runtime.searchCache = cache;
 	return runtime.searchCache;
 }
@@ -1856,7 +1866,7 @@ async function getTraktIds(mediaInfo) {
 	return { trakt: traktId };
 }
 
-var artworkCache = {};
+var ARTWORK_CACHE_LIMIT = 200;
 
 async function fetchWithImages(path) {
 	var response = await authedRequest("GET", path, {
@@ -1876,8 +1886,8 @@ async function fetchWithImages(path) {
 // Pictures for the now-playing hero: url/kind is the thumbnail (an episode's
 // still, falling back to the show poster, or a movie's poster) and heroUrl the
 // wide backdrop (the show's or movie's fanart, falling back to the still).
-// Returns null when Trakt has none. Cached per Trakt item for the session, so a
-// corrected match fetches its own.
+// Returns null when Trakt has none. Saved per Trakt item in the cache file, so
+// it shows offline and a corrected match fetches its own.
 async function getArtwork(mediaInfo) {
 	var ids = await getTraktIds(mediaInfo);
 	if (!ids || !ids.trakt) return null;
@@ -1886,6 +1896,7 @@ async function getArtwork(mediaInfo) {
 	var key = episode
 		? ["episode", ids.trakt, mediaInfo.season, mediaInfo.episode].join("|")
 		: ["movie", ids.trakt].join("|");
+	var artworkCache = loadSearchCache().artwork;
 	if (Object.prototype.hasOwnProperty.call(artworkCache, key)) {
 		return artworkCache[key];
 	}
@@ -1915,9 +1926,15 @@ async function getArtwork(mediaInfo) {
 			heroUrl: imageUrlFromImages(movieImages, "fanart"),
 		};
 	}
-	if (!artwork.url && !artwork.heroUrl) artwork = null;
+	// Nothing is saved when Trakt has no art, so art added later shows up.
+	if (!artwork.url && !artwork.heroUrl) return null;
 
 	artworkCache[key] = artwork;
+	var keys = Object.keys(artworkCache);
+	for (var i = 0; i < keys.length - ARTWORK_CACHE_LIMIT; i++) {
+		delete artworkCache[keys[i]];
+	}
+	saveSearchCache();
 	return artwork;
 }
 

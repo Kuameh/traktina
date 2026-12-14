@@ -816,7 +816,7 @@
             <p class="t-12 muted window-only">Last 24 hours</p>
           </div>
           <div id="history-list" class="posters"></div>
-          <p id="history-empty" class="t-12 muted" hidden>Nothing watched in the last 24 hours.</p>
+          <p id="history-empty" class="t-12 muted" hidden>Nothing watched yet.</p>
         </section>
 
         <section id="queue-section" class="block window-only" hidden>
@@ -938,6 +938,9 @@
       var lastActionAt = 0;
       var lastActionKind = "";
       var failedImages = {};
+      // Saved copies of pictures, by Trakt URL, for when Trakt can't be reached.
+      var localImages = {};
+      var requestedImages = {};
 
       function send(name, payload) {
         if (!window.iina || typeof iina.postMessage !== "function") return;
@@ -1132,18 +1135,39 @@
 
       // Rendering
 
+      function imageSrc(url) {
+        if (!url) return "";
+        if (localImages[url]) return localImages[url];
+        return failedImages[url] ? "" : url;
+      }
+
+      // A picture didn't load. Ask for the saved copy once; if the saved copy
+      // is what failed, give up on it.
+      function imageFailed(url, src) {
+        failedImages[url] = true;
+        if (src !== url) {
+          delete localImages[url];
+          return;
+        }
+        if (!requestedImages[url]) {
+          requestedImages[url] = true;
+          send("image_fallback", { url: url });
+        }
+      }
+
       function setImage(node, url) {
-        if (!url || failedImages[url]) {
+        var src = imageSrc(url);
+        if (!src) {
           node.hidden = true;
           node.removeAttribute("src");
           return;
         }
-        if (node.getAttribute("src") !== url) {
+        if (node.getAttribute("src") !== src) {
           node.onerror = function () {
-            failedImages[url] = true;
+            imageFailed(url, src);
             node.hidden = true;
           };
-          node.src = url;
+          node.src = src;
         }
         node.hidden = false;
       }
@@ -1401,16 +1425,17 @@
 
           var art = document.createElement("div");
           art.className = "poster-art";
-          if (item.posterUrl && !failedImages[item.posterUrl]) {
+          var src = imageSrc(item.posterUrl);
+          if (src) {
             var img = document.createElement("img");
             img.alt = "";
             img.loading = "lazy";
             img.onerror = function () {
-              failedImages[item.posterUrl] = true;
+              imageFailed(item.posterUrl, src);
               img.remove();
               art.appendChild(fallback(item));
             };
-            img.src = item.posterUrl;
+            img.src = src;
             art.appendChild(img);
           } else {
             art.appendChild(fallback(item));
@@ -1434,7 +1459,7 @@
         setHidden("history-list", !items.length);
         setText("history-empty", history.error
           ? "We couldn't load your Trakt history. Check your internet connection."
-          : "Nothing watched in the last 24 hours.");
+          : "Nothing watched yet.");
         setHidden("history-empty", !!items.length);
         setHidden("see-all-button", !items.length);
       }
@@ -1574,6 +1599,12 @@
           } else if (pendingAction && !nextAuth.busy && !nextCorrection.busy) {
             pendingAction = "";
           }
+          render();
+        });
+        iina.onMessage("image_data", function (payload) {
+          if (!payload || !payload.url || !payload.data) return;
+          localImages[payload.url] = payload.data;
+          delete failedImages[payload.url];
           render();
         });
         iina.onMessage("copy_auth_result", function (payload) {
