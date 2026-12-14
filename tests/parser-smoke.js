@@ -71,4 +71,28 @@ samples.forEach(function(sample) {
   });
 });
 
+// Stremio-style stream: the URL has no name, the player title does.
+var streamed = parser.parseMediaFromSource(
+  "http://127.0.0.1:11470/04cbf5709e86bcf1640552d8bced9c478fc7c671/0?",
+  "Ghosts.2021.S06E03.1080p.WEB.h264-ETHEL.mkv"
+);
+assert.strictEqual(streamed.showTitle, "Ghosts", "Stream should be named by its title");
+assert.strictEqual(streamed.season, 6);
+assert.strictEqual(streamed.episode, 3);
+
+// A stream URL that names its file still wins over an odd title tag.
+var namedStream = parser.parseMediaFromSource(
+  "https://example.com/media/Severance.S02E03.mkv",
+  "Encoded by someone"
+);
+assert.strictEqual(namedStream.showTitle, "Severance");
+assert.strictEqual(namedStream.episode, 3);
+
+// Both bundles agree.
+var bundled = require("../parser.iina.js").parseMediaFromSource(
+  "http://127.0.0.1:11470/04cbf5709e86bcf1640552d8bced9c478fc7c671/0?",
+  "Ghosts.2021.S06E03.1080p.WEB.h264-ETHEL.mkv"
+);
+assert.strictEqual(bundled.showTitle, "Ghosts", "IINA bundle should match parser.js");
+
 console.log("parser smoke tests passed");
